@@ -1,5 +1,5 @@
 ﻿// TradingConsole.Wpf/Services/AnalysisDataModels.cs
-// --- MODIFIED: Added MarketPhase enum and enhanced data models ---
+// --- MODIFIED: Added GarchState ---
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,20 +9,14 @@ namespace TradingConsole.Wpf.Services
 {
     #region Core Data Models
 
-    /// <summary>
-    /// NEW: Defines the current phase of the trading session.
-    /// </summary>
     public enum MarketPhase
     {
         PreOpen,
-        Opening, // First 30 minutes, signals are de-weighted
+        Opening,
         Normal,
-        Closing // Last 30 minutes
+        Closing
     }
 
-    /// <summary>
-    /// Represents a single candlestick with price, volume, and open interest data.
-    /// </summary>
     public class Candle
     {
         public DateTime Timestamp { get; set; }
@@ -47,33 +41,38 @@ namespace TradingConsole.Wpf.Services
 
     #region Indicator State Models
 
-    // EmaState, RsiState, AtrState, ObvState remain unchanged...
     public class EmaState { public decimal CurrentShortEma { get; set; } public decimal CurrentLongEma { get; set; } }
     public class RsiState { public decimal AvgGain { get; set; } public decimal AvgLoss { get; set; } public List<decimal> RsiValues { get; } = new List<decimal>(); }
     public class AtrState { public decimal CurrentAtr { get; set; } public List<decimal> AtrValues { get; } = new List<decimal>(); }
     public class ObvState { public decimal CurrentObv { get; set; } public List<decimal> ObvValues { get; } = new List<decimal>(); public decimal CurrentMovingAverage { get; set; } }
+    public class HurstState
+    {
+        public List<double> LogReturns { get; } = new List<double>();
+    }
+
+    // --- ADDED: State for GARCH(1,1) Volatility Forecasting ---
+    public class GarchState
+    {
+        public bool IsInitialized { get; set; } = false;
+        public double UnconditionalVariance { get; set; }
+        public double LastVariance { get; set; }
+        public double LastSquaredReturn { get; set; }
+        public List<double> VolatilityHistory { get; } = new List<double>();
+    }
+
 
     #endregion
 
     #region Market Context Models
 
-    // RelativeStrengthState, IvSkewState remain unchanged...
     public class RelativeStrengthState { public List<decimal> BasisDeltaHistory { get; } = new List<decimal>(); public List<decimal> OptionsDeltaHistory { get; } = new List<decimal>(); public string InstitutionalIntentSignal { get; set; } = "Neutral"; }
     public class IvSkewState { public List<decimal> AtmCallIvHistory { get; } = new List<decimal>(); public List<decimal> AtmPutIvHistory { get; } = new List<decimal>(); public List<decimal> OtmCallIvHistory { get; } = new List<decimal>(); public List<decimal> OtmPutIvHistory { get; } = new List<decimal>(); public List<decimal> PutSkewSlopeHistory { get; } = new List<decimal>(); public List<decimal> CallSkewSlopeHistory { get; } = new List<decimal>(); }
 
-
-    /// <summary>
-    /// Holds the state for intraday Implied Volatility (IV) analysis, including daily range and percentile history.
-    /// </summary>
     public class IntradayIvState
     {
         public decimal DayHighIv { get; set; } = 0;
         public decimal DayLowIv { get; set; } = decimal.MaxValue;
         public List<decimal> IvPercentileHistory { get; } = new List<decimal>();
-
-        /// <summary>
-        /// NEW: Added a list to track recent IV values for spike detection.
-        /// </summary>
         public List<decimal> IvHistory { get; } = new List<decimal>();
 
         internal enum PriceZone { Inside, Above, Below }
@@ -84,31 +83,20 @@ namespace TradingConsole.Wpf.Services
 
     #region Market Profile
 
-    /// <summary>
-    /// Represents and calculates the market profile for a trading session, including TPO and Volume profiles.
-    /// </summary>
     public class MarketProfile
     {
         public SortedDictionary<decimal, List<char>> TpoLevels { get; } = new SortedDictionary<decimal, List<char>>();
-
-        /// <summary>
-        /// NEW: Added VolumeLevels to store actual traded volume at each price, enabling true Volume Profile analysis.
-        /// </summary>
         public SortedDictionary<decimal, long> VolumeLevels { get; } = new SortedDictionary<decimal, long>();
-
         public TpoInfo TpoLevelsInfo { get; set; } = new TpoInfo();
         public VolumeProfileInfo VolumeProfileInfo { get; set; } = new VolumeProfileInfo();
         public decimal TickSize { get; }
         private readonly DateTime _sessionStartTime;
         private readonly DateTime _initialBalanceEndTime;
-
         public string LastMarketSignal { get; set; } = string.Empty;
         public DateTime Date { get; set; }
-
         public decimal InitialBalanceHigh { get; private set; }
         public decimal InitialBalanceLow { get; private set; }
         public bool IsInitialBalanceSet { get; private set; }
-
         public TpoInfo DevelopingTpoLevels { get; set; } = new TpoInfo();
         public VolumeProfileInfo DevelopingVolumeProfile { get; set; } = new VolumeProfileInfo();
 
@@ -116,7 +104,7 @@ namespace TradingConsole.Wpf.Services
         {
             TickSize = tickSize;
             _sessionStartTime = sessionStartTime;
-            _initialBalanceEndTime = _sessionStartTime.AddMinutes(60); // IB is typically the first hour
+            _initialBalanceEndTime = _sessionStartTime.AddMinutes(60);
             Date = sessionStartTime.Date;
             InitialBalanceLow = decimal.MaxValue;
         }

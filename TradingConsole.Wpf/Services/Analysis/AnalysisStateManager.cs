@@ -1,5 +1,5 @@
 ﻿// TradingConsole.Wpf/Services/Analysis/AnalysisStateManager.cs
-// --- MODIFIED: Added MarketPhase state management ---
+// --- MODIFIED: Added GARCH state management ---
 using System;
 using System.Collections.Generic;
 using TradingConsole.Core.Models;
@@ -7,13 +7,8 @@ using TradingConsole.Wpf.ViewModels;
 
 namespace TradingConsole.Wpf.Services.Analysis
 {
-    /// <summary>
-    /// Manages the various state dictionaries required for real-time market analysis.
-    /// This includes states for indicators, market profiles, IV, candles, and more.
-    /// </summary>
     public class AnalysisStateManager
     {
-        // --- NEW: Added state for the current market phase ---
         public MarketPhase CurrentMarketPhase { get; set; } = MarketPhase.PreOpen;
 
         public Dictionary<string, AnalysisResult> AnalysisResults { get; } = new();
@@ -29,6 +24,10 @@ namespace TradingConsole.Wpf.Services.Analysis
         public Dictionary<string, Dictionary<TimeSpan, RsiState>> MultiTimeframeRsiState { get; } = new();
         public Dictionary<string, Dictionary<TimeSpan, AtrState>> MultiTimeframeAtrState { get; } = new();
         public Dictionary<string, Dictionary<TimeSpan, ObvState>> MultiTimeframeObvState { get; } = new();
+        public Dictionary<string, Dictionary<TimeSpan, HurstState>> MultiTimeframeHurstState { get; } = new();
+        // --- ADDED: State management for GARCH ---
+        public Dictionary<string, Dictionary<TimeSpan, GarchState>> MultiTimeframeGarchState { get; } = new();
+
 
         public Dictionary<string, IntradayIvState> IntradayIvStates { get; } = new();
         public Dictionary<string, IntradayIvState.CustomLevelState> CustomLevelStates { get; } = new();
@@ -44,7 +43,7 @@ namespace TradingConsole.Wpf.Services.Analysis
         private readonly List<TimeSpan> _timeframes = new()
         {
             TimeSpan.FromMinutes(1),
-            TimeSpan.FromMinutes(3), // Added 3-min for OI analysis
+            TimeSpan.FromMinutes(3),
             TimeSpan.FromMinutes(5),
             TimeSpan.FromMinutes(15)
         };
@@ -62,6 +61,9 @@ namespace TradingConsole.Wpf.Services.Analysis
             MultiTimeframeRsiState[securityId] = new Dictionary<TimeSpan, RsiState>();
             MultiTimeframeAtrState[securityId] = new Dictionary<TimeSpan, AtrState>();
             MultiTimeframeObvState[securityId] = new Dictionary<TimeSpan, ObvState>();
+            MultiTimeframeHurstState[securityId] = new Dictionary<TimeSpan, HurstState>();
+            // --- ADDED: Initialize GARCH state ---
+            MultiTimeframeGarchState[securityId] = new Dictionary<TimeSpan, GarchState>();
             IsInVolatilitySqueeze[securityId] = false;
 
             if (instrumentType == "INDEX")
@@ -79,6 +81,9 @@ namespace TradingConsole.Wpf.Services.Analysis
                 MultiTimeframeRsiState[securityId][tf] = new RsiState();
                 MultiTimeframeAtrState[securityId][tf] = new AtrState();
                 MultiTimeframeObvState[securityId][tf] = new ObvState();
+                MultiTimeframeHurstState[securityId][tf] = new HurstState();
+                // --- ADDED: Initialize GARCH state for each timeframe ---
+                MultiTimeframeGarchState[securityId][tf] = new GarchState();
             }
         }
 

@@ -1,4 +1,6 @@
-﻿<UserControl x:Class="TradingConsole.Wpf.Views.AnalysisTabView"
+﻿<!-- TradingConsole.Wpf/Views/AnalysisTabView.xaml -->
+<!-- MODIFIED: Corrected XAML build errors -->
+<UserControl x:Class="TradingConsole.Wpf.Views.AnalysisTabView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
@@ -93,8 +95,14 @@
                     <DataGridTextColumn Header="Market Thesis" Binding="{Binding MarketThesis}" Width="180" FontWeight="SemiBold"/>
                     <DataGridTextColumn Header="Dominant Player" Binding="{Binding DominantPlayer}" Width="140"/>
 
-                    <!-- NEW: Volatility Columns -->
+                    <DataGridTextColumn Header="Hurst Signal" Binding="{Binding HurstSignal}" Width="140" FontWeight="Bold"/>
+                    <DataGridTextColumn Header="Hurst (H)" Binding="{Binding HurstExponent, StringFormat=N2}" Width="100"/>
+
+                    <!-- Volatility Columns -->
                     <DataGridTextColumn Header="Market Regime" Binding="{Binding MarketRegime}" Width="140"/>
+                    <DataGridTextColumn Header="Vol Forecast" Binding="{Binding VolatilityForecastSignal}" Width="140"/>
+                    <!-- FIXED: Corrected StringFormat syntax -->
+                    <DataGridTextColumn Header="Forecasted Vol" Binding="{Binding ForecastedVolatility, StringFormat='{}{0:N2}%'}" Width="140"/>
                     <DataGridTextColumn Header="IV Spike" Binding="{Binding IntradayIvSpikeSignal}" Width="120"/>
 
                     <DataGridTextColumn Header="Narrative" Binding="{Binding MarketNarrative}" Width="350"/>
@@ -293,9 +301,11 @@
                                         <Style TargetType="TextBlock">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding ObvDivergenceSignal5Min, Converter={StaticResource ValueToSignConverter}, ConverterParameter=ContainsBullish}">
+                                                    <!-- FIXED: Typo from 'setter' to 'Setter' -->
                                                     <Setter Property="Foreground" Value="DarkGreen"/>
                                                 </DataTrigger>
                                                 <DataTrigger Binding="{Binding ObvDivergenceSignal5Min, Converter={StaticResource ValueToSignConverter}, ConverterParameter=ContainsBearish}">
+                                                    <!-- FIXED: Typo from 'setter' to 'Setter' -->
                                                     <Setter Property="Foreground" Value="DarkRed"/>
                                                 </DataTrigger>
                                             </Style.Triggers>

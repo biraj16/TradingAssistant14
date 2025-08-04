@@ -1,4 +1,6 @@
 ﻿// In TradingConsole.Wpf/ViewModels/TradeSignalViewModel.cs
+// --- MODIFIED: Added GARCH signal ---
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -8,9 +10,6 @@ using TradingConsole.Wpf.Services;
 
 namespace TradingConsole.Wpf.ViewModels
 {
-    /// <summary>
-    /// Represents the sentiment of a market factor.
-    /// </summary>
     public enum FactorSentiment
     {
         Bullish,
@@ -18,9 +17,6 @@ namespace TradingConsole.Wpf.ViewModels
         Neutral
     }
 
-    /// <summary>
-    /// A view model for a single market factor to be displayed in the UI.
-    /// </summary>
     public class FactorViewModel : INotifyPropertyChanged
     {
         private string _factorName = string.Empty;
@@ -55,7 +51,6 @@ namespace TradingConsole.Wpf.ViewModels
 
         public void UpdateSignalResult(AnalysisResult newResult)
         {
-            // This view is only for indices, specifically the first one it receives (assumed to be Nifty).
             if (newResult.Symbol != "Nifty 50")
             {
                 return;
@@ -73,9 +68,6 @@ namespace TradingConsole.Wpf.ViewModels
             UpdateFactorLists(NiftyAnalysisResult);
         }
 
-        /// <summary>
-        /// Processes an AnalysisResult and categorizes its data points into Bullish and Bearish lists for the UI.
-        /// </summary>
         private void UpdateFactorLists(AnalysisResult result)
         {
             BullishFactors.Clear();
@@ -84,6 +76,7 @@ namespace TradingConsole.Wpf.ViewModels
             var allFactors = new List<FactorViewModel>();
 
             // Market Structure & Context
+            AddFactor(allFactors, "Market Personality (Hurst)", $"{result.HurstSignal} (H={result.HurstExponent:F2})", s => s.Contains("Trending") ? (result.LTP > result.Vwap ? FactorSentiment.Bullish : FactorSentiment.Bearish) : (s.Contains("Mean-Reverting") ? FactorSentiment.Neutral : FactorSentiment.Neutral));
             AddFactor(allFactors, "Multi-Day Structure", result.MarketStructure, s => s.Contains("Up") ? FactorSentiment.Bullish : s.Contains("Down") ? FactorSentiment.Bearish : FactorSentiment.Neutral);
             AddFactor(allFactors, "Opening Type", result.OpenTypeSignal, s => s.Contains("Bullish") ? FactorSentiment.Bullish : s.Contains("Bearish") ? FactorSentiment.Bearish : FactorSentiment.Neutral);
             AddFactor(allFactors, "Daily Bias", result.DailyBias, s => s.Contains("Bullish") ? FactorSentiment.Bullish : s.Contains("Bearish") ? FactorSentiment.Bearish : FactorSentiment.Neutral);
@@ -101,7 +94,9 @@ namespace TradingConsole.Wpf.ViewModels
             AddFactor(allFactors, "Institutional Intent", result.InstitutionalIntent, s => s.Contains("Bullish") ? FactorSentiment.Bullish : s.Contains("Bearish") ? FactorSentiment.Bearish : FactorSentiment.Neutral);
 
             // Volatility Dynamics
-            AddFactor(allFactors, "IV Rank", $"{result.IvRank:F2}%", v => result.IvRank < 50 ? FactorSentiment.Bullish : FactorSentiment.Bearish); // Low IV is bullish for option buyers
+            // --- ADDED: GARCH Volatility Forecast to the UI factors ---
+            AddFactor(allFactors, "Volatility Forecast (GARCH)", $"{result.VolatilityForecastSignal} ({result.ForecastedVolatility:F2}%)", s => s.Contains("Expanding") ? FactorSentiment.Bearish : (s.Contains("Contracting") ? FactorSentiment.Bullish : FactorSentiment.Neutral)); // Expanding vol is bad for option buyers
+            AddFactor(allFactors, "IV Rank", result.IvRank, "F2'%'", v => v < 50 ? FactorSentiment.Bullish : FactorSentiment.Bearish); // Low IV is bullish for option buyers
             AddFactor(allFactors, "Intraday Volatility", result.AtrSignal5Min, s => s.Contains("Expanding") ? (result.LTP > result.Vwap ? FactorSentiment.Bullish : FactorSentiment.Bearish) : FactorSentiment.Neutral);
             AddFactor(allFactors, "IV Skew", result.IvSkewSignal, s => s.Contains("Bullish") ? FactorSentiment.Bullish : s.Contains("Bearish") ? FactorSentiment.Bearish : FactorSentiment.Neutral);
 
@@ -121,12 +116,9 @@ namespace TradingConsole.Wpf.ViewModels
             }
         }
 
-        /// <summary>
-        /// Helper method to create and add a factor to the list.
-        /// </summary>
         private void AddFactor(List<FactorViewModel> factors, string name, string value, Func<string, FactorSentiment> sentimentEvaluator)
         {
-            if (string.IsNullOrEmpty(value) || value == "N/A" || value == "Neutral")
+            if (string.IsNullOrEmpty(value) || value == "N/A" || value == "Neutral" || value.Contains("Calculating") || value.Contains("Initializing"))
                 return;
 
             var sentiment = sentimentEvaluator(value);
@@ -136,20 +128,12 @@ namespace TradingConsole.Wpf.ViewModels
             }
         }
 
-        /// <summary>
-        /// Overload for numeric values.
-        /// </summary>
-        private void AddFactor<T>(List<FactorViewModel> factors, string name, string value, Func<T, FactorSentiment> sentimentEvaluator) where T : struct
+        private void AddFactor(List<FactorViewModel> factors, string name, decimal value, string format, Func<decimal, FactorSentiment> sentimentEvaluator)
         {
-            if (string.IsNullOrEmpty(value) || value == "N/A" || value == "Neutral")
-                return;
-
-            // This is a simplified version; a real implementation would need to parse T from the string value.
-            // For this use case, the string-based evaluation is sufficient.
-            var sentiment = sentimentEvaluator(default(T)); // This part needs more robust logic if used.
+            var sentiment = sentimentEvaluator(value);
             if (sentiment != FactorSentiment.Neutral)
             {
-                factors.Add(new FactorViewModel { FactorName = name, FactorValue = value, Sentiment = sentiment });
+                factors.Add(new FactorViewModel { FactorName = name, FactorValue = value.ToString(format), Sentiment = sentiment });
             }
         }
 

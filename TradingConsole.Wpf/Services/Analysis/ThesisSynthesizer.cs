@@ -1,5 +1,5 @@
 ﻿// TradingConsole.Wpf/Services/Analysis/ThesisSynthesizer.cs
-// --- MODIFIED: Added a strategic trend filter based on user's trading experience ---
+// --- MODIFIED: Corrected the GARCH volatility logic to favor option buyers ---
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -40,7 +40,6 @@ namespace TradingConsole.Wpf.Services
                 conviction = (int)Math.Round(conviction * 0.5); // Reduce conviction by 50% during open
             }
 
-            // --- NEW: Apply the user's strategic trend filter ---
             conviction = ApplyTrendFilter(result, conviction);
             result.ConvictionScore = conviction;
 
@@ -82,46 +81,23 @@ namespace TradingConsole.Wpf.Services
             }
         }
 
-        /// <summary>
-        /// NEW: Applies a strategic filter based on the overall market trend, as per user's experience.
-        /// This acts as a final gatekeeper for signals.
-        /// </summary>
         private int ApplyTrendFilter(AnalysisResult result, int currentConviction)
         {
             bool isAtSupport = result.CustomLevelSignal == "At Key Support" || result.DayRangeSignal == "Near Low" || result.VwapBandSignal == "At Lower Band";
             bool isAtResistance = result.CustomLevelSignal == "At Key Resistance" || result.DayRangeSignal == "Near High" || result.VwapBandSignal == "At Upper Band";
 
-            // Rule 1: In a bullish market ("Trending Up")
             if (result.MarketStructure == "Trending Up")
             {
-                // Veto any sell signals (counter-trend shorts)
-                if (currentConviction < 0)
-                {
-                    return 0; // Force to neutral
-                }
-                // Reward buy signals that occur at support levels (buy the dip)
-                if (currentConviction > 0 && isAtSupport)
-                {
-                    return currentConviction + 2; // Add a bonus to the conviction score
-                }
+                if (currentConviction < 0) return 0;
+                if (currentConviction > 0 && isAtSupport) return currentConviction + 2;
             }
 
-            // Rule 2: In a bearish market ("Trending Down")
             if (result.MarketStructure == "Trending Down")
             {
-                // Veto any buy signals (counter-trend longs)
-                if (currentConviction > 0)
-                {
-                    return 0; // Force to neutral
-                }
-                // Reward sell signals that occur at resistance levels (sell the rip)
-                if (currentConviction < 0 && isAtResistance)
-                {
-                    return currentConviction - 2; // Add a bonus to the conviction score (make it more negative)
-                }
+                if (currentConviction > 0) return 0;
+                if (currentConviction < 0 && isAtResistance) return currentConviction - 2;
             }
 
-            // In a balancing/choppy market, no filter is applied. Return the original score.
             return currentConviction;
         }
 
@@ -133,6 +109,27 @@ namespace TradingConsole.Wpf.Services
             int structureScore = 0;
             int momentumScore = 0;
             int confirmationScore = 0;
+            int volatilityScore = 0;
+
+            // Hurst Exponent integration
+            int hurstScore = 0;
+            if (r.HurstSignal == "Trending")
+            {
+                hurstScore = (r.LTP > r.Vwap) ? 3 : -3;
+            }
+
+            // --- REVISED: GARCH Volatility Forecast integration for an OPTION BUYER ---
+            if (r.VolatilityForecastSignal == "Expanding")
+            {
+                // Expanding volatility is FAVORABLE for option buyers as it increases vega.
+                volatilityScore = 2;
+            }
+            else if (r.VolatilityForecastSignal == "Contracting")
+            {
+                // Contracting volatility (vol crush) is UNFAVORABLE for option buyers.
+                volatilityScore = -1;
+            }
+            // --- END of GARCH integration ---
 
             if (r.MarketStructure == "Trending Up") structureScore += 3;
             if (r.MarketStructure == "Trending Down") structureScore -= 3;
@@ -156,8 +153,10 @@ namespace TradingConsole.Wpf.Services
                             (structureScore > 2 && momentumScore < -2) ||
                             (structureScore < -2 && momentumScore > 2);
 
-            int finalScore = structureScore + momentumScore + confirmationScore;
+            int finalScore = structureScore + momentumScore + confirmationScore + hurstScore + volatilityScore;
 
+            if (hurstScore > 0) bullDrivers.Add($"Market is Trending (Hurst) (+{hurstScore})"); else if (hurstScore < 0) bearDrivers.Add($"Market is Trending (Hurst) ({hurstScore})");
+            if (volatilityScore > 0) bullDrivers.Add($"Volatility Expanding (+{volatilityScore})"); else if (volatilityScore < 0) bearDrivers.Add($"Volatility Contracting ({volatilityScore})");
             if (structureScore > 0) bullDrivers.Add($"Structure Bullish (+{structureScore})"); else if (structureScore < 0) bearDrivers.Add($"Structure Bearish ({structureScore})");
             if (momentumScore > 0) bullDrivers.Add($"Momentum Bullish (+{momentumScore})"); else if (momentumScore < 0) bearDrivers.Add($"Momentum Bearish ({momentumScore})");
             if (confirmationScore > 0) bullDrivers.Add($"Confirmation Bullish (+{confirmationScore})"); else if (confirmationScore < 0) bearDrivers.Add($"Confirmation Bearish ({confirmationScore})");

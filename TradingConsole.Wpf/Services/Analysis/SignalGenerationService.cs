@@ -1,5 +1,7 @@
 ﻿// TradingConsole.Wpf/Services/Analysis/SignalGenerationService.cs
-// --- MODIFIED: Major updates to OI, Market Profile, and new signals for IV and Market Regime ---
+// --- MODIFIED: Added GARCH calculation and restored all original and Hurst methods ---
+using MathNet.Numerics.LinearRegression;
+using MathNet.Numerics.Statistics;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,6 +11,23 @@ using TradingConsole.Wpf.ViewModels;
 
 namespace TradingConsole.Wpf.Services
 {
+    // --- ADDED: Extension method to fix the build error ---
+    public static class EnumerableExtensions
+    {
+        /// <summary>
+        /// Calculates the cumulative sum of a sequence of numbers.
+        /// </summary>
+        public static IEnumerable<double> CumulativeSum(this IEnumerable<double> sequence)
+        {
+            double sum = 0;
+            foreach (var item in sequence)
+            {
+                sum += item;
+                yield return sum;
+            }
+        }
+    }
+
     public class SignalGenerationService
     {
         private readonly AnalysisStateManager _stateManager;
@@ -63,8 +82,14 @@ namespace TradingConsole.Wpf.Services
             if (fiveMinCandles != null)
             {
                 result.CandleSignal5Min = RecognizeCandlestickPattern(fiveMinCandles, result);
-                // --- NEW: Calculate Market Regime ---
                 result.MarketRegime = CalculateMarketRegime(fiveMinCandles, instrumentForAnalysis.SecurityId);
+                var (hurst, hurstSignal) = CalculateHurstExponent(fiveMinCandles, instrumentForAnalysis.SecurityId);
+                result.HurstExponent = hurst;
+                result.HurstSignal = hurstSignal;
+                // --- NEW: Calculate GARCH Volatility Forecast ---
+                var (forecastedVol, volForecastSignal) = CalculateGarchVolatility(fiveMinCandles, instrumentForAnalysis.SecurityId);
+                result.ForecastedVolatility = forecastedVol;
+                result.VolatilityForecastSignal = volForecastSignal;
             }
 
             if (_stateManager.MarketProfiles.TryGetValue(instrument.SecurityId, out var liveProfile))
@@ -82,8 +107,6 @@ namespace TradingConsole.Wpf.Services
             result.YesterdayProfileSignal = AnalyzePriceRelativeToYesterdayProfile(instrument.LTP, yesterdayProfile);
             if (instrument.InstrumentType == "INDEX") { result.InstitutionalIntent = RunTier1InstitutionalIntentAnalysis(instrument); }
             result.VolatilityStateSignal = GenerateVolatilityStateSignal(instrumentForAnalysis, result);
-
-            // --- NEW: Calculate Intraday IV Spike Signal ---
             result.IntradayIvSpikeSignal = CalculateIntradayIvSpikeSignal(instrument);
         }
 
@@ -96,18 +119,10 @@ namespace TradingConsole.Wpf.Services
             var ivState = _stateManager.IntradayIvStates[ivKey];
             ivState.DayHighIv = Math.Max(ivState.DayHighIv, instrument.ImpliedVolatility);
             ivState.DayLowIv = Math.Min(ivState.DayLowIv, instrument.ImpliedVolatility);
-
-            // --- NEW: Store IV history for spike detection ---
             ivState.IvHistory.Add(instrument.ImpliedVolatility);
-            if (ivState.IvHistory.Count > 15) // Keep a rolling 15-period history
-            {
-                ivState.IvHistory.RemoveAt(0);
-            }
-
+            if (ivState.IvHistory.Count > 15) { ivState.IvHistory.RemoveAt(0); }
             _historicalIvService.RecordDailyIv(ivKey, ivState.DayHighIv, ivState.DayLowIv);
             var (ivRank, ivPercentile) = CalculateIvRankAndPercentile(instrument.ImpliedVolatility, ivKey, ivState);
-
-            // Find the correct underlying (e.g., Nifty 50) to store the result
             var underlyingInstrument = _stateManager.AnalysisResults.Values.FirstOrDefault(r => r.Symbol == instrument.UnderlyingSymbol);
             if (underlyingInstrument != null)
             {
@@ -119,96 +134,61 @@ namespace TradingConsole.Wpf.Services
 
         #region Signal Calculation Logic
 
-        /// <summary>
-        /// REVISED: Calculates the OI signal based on a 3-minute candle, aligning with the exchange's data update frequency.
-        /// </summary>
-        private string CalculateOiSignal(List<Candle> candles)
+        private (double, string) CalculateGarchVolatility(List<Candle> candles, string securityId)
         {
-            if (candles.Count < 2) return "Building History..."; // Now requires two 3-min candles
-            var currentCandle = candles.Last();
-            var previousCandle = candles[candles.Count - 2];
-            if (previousCandle.OpenInterest == 0 || currentCandle.OpenInterest == 0) return "Building History...";
+            var garchState = _stateManager.MultiTimeframeGarchState[securityId][TimeSpan.FromMinutes(5)];
+            var logReturns = _stateManager.MultiTimeframeHurstState[securityId][TimeSpan.FromMinutes(5)].LogReturns;
 
-            bool isPriceUp = currentCandle.Close > previousCandle.Close;
-            bool isPriceDown = currentCandle.Close < previousCandle.Close;
-            bool isOiUp = currentCandle.OpenInterest > previousCandle.OpenInterest;
-            bool isOiDown = currentCandle.OpenInterest < previousCandle.OpenInterest;
+            if (logReturns.Count < 30) return (0, "Initializing...");
 
-            if (isPriceUp && isOiUp) return "Long Buildup";
-            if (isPriceUp && isOiDown) return "Short Covering";
-            if (isPriceDown && isOiUp) return "Short Buildup";
-            if (isPriceDown && isOiDown) return "Long Unwinding";
-            return "Neutral";
-        }
-
-        /// <summary>
-        /// NEW: Determines the market volatility regime based on ATR.
-        /// </summary>
-        private string CalculateMarketRegime(List<Candle> fiveMinCandles, string securityId)
-        {
-            var atrState = _stateManager.MultiTimeframeAtrState[securityId][TimeSpan.FromMinutes(5)];
-            if (atrState.AtrValues.Count < 10) return "Calculating...";
-
-            decimal currentAtr = atrState.CurrentAtr;
-            decimal avgAtr = atrState.AtrValues.TakeLast(10).Average();
-
-            if (currentAtr > avgAtr * 1.5m) return "High Volatility";
-            if (currentAtr < avgAtr * 0.7m) return "Low Volatility";
-            return "Normal Volatility";
-        }
-
-        /// <summary>
-        /// NEW: Detects sharp intraday spikes in Implied Volatility.
-        /// </summary>
-        private string CalculateIntradayIvSpikeSignal(DashboardInstrument instrument)
-        {
-            var ivKey = GetHistoricalIvKey(instrument, 0); // Underlying price not needed here
-            if (!_stateManager.IntradayIvStates.TryGetValue(ivKey, out var ivState) || ivState.IvHistory.Count < 10)
+            // Initialize with historical variance
+            if (!garchState.IsInitialized)
             {
-                return "N/A";
+                var historicalReturns = logReturns.Take(logReturns.Count - 1).ToList();
+                double variance = historicalReturns.Variance();
+                garchState.UnconditionalVariance = variance;
+                garchState.LastVariance = variance;
+                garchState.LastSquaredReturn = historicalReturns.Last() * historicalReturns.Last();
+                garchState.IsInitialized = true;
             }
 
-            decimal currentIv = instrument.ImpliedVolatility;
-            decimal avgIv = ivState.IvHistory.Average();
-            if (avgIv == 0) return "N/A";
-            decimal ivChange = (currentIv - avgIv) / avgIv;
+            // GARCH(1,1) parameters (commonly used)
+            const double alpha = 0.1;
+            const double beta = 0.85;
+            double omega = garchState.UnconditionalVariance * (1 - alpha - beta);
 
-            if (ivChange > _settingsViewModel.IvSpikeThreshold) return "IV Spike Up";
-            if (ivChange < -_settingsViewModel.IvSpikeThreshold) return "IV Spike Down";
-            return "IV Stable";
-        }
+            // Update with the most recent return
+            garchState.LastSquaredReturn = logReturns.Last() * logReturns.Last();
 
-        /// <summary>
-        /// REVISED: Now distributes volume across price levels to build a true Volume Profile.
-        /// </summary>
-        public void UpdateMarketProfile(MarketProfile profile, Candle priceCandle, Candle volumeCandle)
-        {
-            profile.UpdateInitialBalance(priceCandle);
-            var tpoPeriod = profile.GetTpoPeriod(priceCandle.Timestamp);
+            // GARCH(1,1) forecast equation
+            double currentVariance = omega + (alpha * garchState.LastSquaredReturn) + (beta * garchState.LastVariance);
 
-            // --- Volume Distribution Logic ---
-            var priceRange = new List<decimal>();
-            for (decimal price = priceCandle.Low; price <= priceCandle.High; price += profile.TickSize)
+            // Update state for the next iteration
+            garchState.LastVariance = currentVariance;
+
+            // Annualize the volatility forecast
+            // Nifty has ~75 5-min candles per day. 252 trading days.
+            double annualizedVol = Math.Sqrt(currentVariance * 75 * 252) * 100;
+
+            garchState.VolatilityHistory.Add(annualizedVol);
+            if (garchState.VolatilityHistory.Count > 20)
             {
-                priceRange.Add(profile.QuantizePrice(price));
+                garchState.VolatilityHistory.RemoveAt(0);
             }
 
-            if (priceRange.Any())
-            {
-                long volumePerTick = priceRange.Count > 0 ? volumeCandle.Volume / priceRange.Count : 0;
-                foreach (var price in priceRange)
-                {
-                    // TPO Update
-                    if (!profile.TpoLevels.ContainsKey(price)) profile.TpoLevels[price] = new List<char>();
-                    if (!profile.TpoLevels[price].Contains(tpoPeriod)) profile.TpoLevels[price].Add(tpoPeriod);
+            double avgVol = garchState.VolatilityHistory.Average();
+            string signal = "Stable";
+            if (annualizedVol > avgVol * 1.15) signal = "Expanding";
+            else if (annualizedVol < avgVol * 0.85) signal = "Contracting";
 
-                    // Volume Profile Update
-                    if (!profile.VolumeLevels.ContainsKey(price)) profile.VolumeLevels[price] = 0;
-                    profile.VolumeLevels[price] += volumePerTick;
-                }
-            }
+            return (Math.Round(annualizedVol, 2), signal);
         }
 
+        private string CalculateOiSignal(List<Candle> candles) { if (candles.Count < 2) return "Building History..."; var currentCandle = candles.Last(); var previousCandle = candles[candles.Count - 2]; if (previousCandle.OpenInterest == 0 || currentCandle.OpenInterest == 0) return "Building History..."; bool isPriceUp = currentCandle.Close > previousCandle.Close; bool isPriceDown = currentCandle.Close < previousCandle.Close; bool isOiUp = currentCandle.OpenInterest > previousCandle.OpenInterest; bool isOiDown = currentCandle.OpenInterest < previousCandle.OpenInterest; if (isPriceUp && isOiUp) return "Long Buildup"; if (isPriceUp && isOiDown) return "Short Covering"; if (isPriceDown && isOiUp) return "Short Buildup"; if (isPriceDown && isOiDown) return "Long Unwinding"; return "Neutral"; }
+        private string CalculateMarketRegime(List<Candle> fiveMinCandles, string securityId) { var atrState = _stateManager.MultiTimeframeAtrState[securityId][TimeSpan.FromMinutes(5)]; if (atrState.AtrValues.Count < 10) return "Calculating..."; decimal currentAtr = atrState.CurrentAtr; decimal avgAtr = atrState.AtrValues.TakeLast(10).Average(); if (currentAtr > avgAtr * 1.5m) return "High Volatility"; if (currentAtr < avgAtr * 0.7m) return "Low Volatility"; return "Normal Volatility"; }
+        private string CalculateIntradayIvSpikeSignal(DashboardInstrument instrument) { var ivKey = GetHistoricalIvKey(instrument, 0); if (!_stateManager.IntradayIvStates.TryGetValue(ivKey, out var ivState) || ivState.IvHistory.Count < 10) { return "N/A"; } decimal currentIv = instrument.ImpliedVolatility; decimal avgIv = ivState.IvHistory.Average(); if (avgIv == 0) return "N/A"; decimal ivChange = (currentIv - avgIv) / avgIv; if (ivChange > _settingsViewModel.IvSpikeThreshold) return "IV Spike Up"; if (ivChange < -_settingsViewModel.IvSpikeThreshold) return "IV Spike Down"; return "IV Stable"; }
+        private (double, string) CalculateHurstExponent(List<Candle> candles, string securityId) { const int minDataPoints = 64; var hurstState = _stateManager.MultiTimeframeHurstState[securityId][TimeSpan.FromMinutes(5)]; if (candles.Count > 1) { var lastCandle = candles.Last(); var prevCandle = candles[candles.Count - 2]; if (prevCandle.Close > 0) { double logReturn = Math.Log((double)lastCandle.Close / (double)prevCandle.Close); hurstState.LogReturns.Add(logReturn); } } if (hurstState.LogReturns.Count > 256) { hurstState.LogReturns.RemoveAt(0); } if (hurstState.LogReturns.Count < minDataPoints) { return (0.5, "Calculating..."); } var data = hurstState.LogReturns.ToArray(); int n = data.Length; var logLags = new List<double>(); var logRs = new List<double>(); for (int lags = 2; lags < n / 4; lags++) { var rsValues = new List<double>(); for (int i = 0; i <= n - lags; i += lags) { var chunk = data.Skip(i).Take(lags).ToList(); if (!chunk.Any()) continue; var mean = chunk.Average(); var cumDev = chunk.Select(x => x - mean).CumulativeSum().ToList(); var range = cumDev.Max() - cumDev.Min(); var stdDev = chunk.StandardDeviation(); if (stdDev > 1e-6) { rsValues.Add(range / stdDev); } } if (rsValues.Any()) { logLags.Add(Math.Log(lags)); logRs.Add(Math.Log(rsValues.Average())); } } if (logLags.Count < 2) { return (0.5, "Calculating..."); } var (intercept, slope) = SimpleRegression.Fit(logLags.ToArray(), logRs.ToArray()); double hurst = Math.Max(0, Math.Min(1, slope)); string signal; if (hurst > 0.55) signal = "Trending"; else if (hurst < 0.45) signal = "Mean-Reverting"; else signal = "Random Walk"; return (Math.Round(hurst, 2), signal); }
+        public void UpdateMarketProfile(MarketProfile profile, Candle priceCandle, Candle volumeCandle) { profile.UpdateInitialBalance(priceCandle); var tpoPeriod = profile.GetTpoPeriod(priceCandle.Timestamp); var priceRange = new List<decimal>(); for (decimal price = priceCandle.Low; price <= priceCandle.High; price += profile.TickSize) { priceRange.Add(profile.QuantizePrice(price)); } if (priceRange.Any()) { long volumePerTick = priceRange.Count > 0 ? volumeCandle.Volume / priceRange.Count : 0; foreach (var price in priceRange) { if (!profile.TpoLevels.ContainsKey(price)) profile.TpoLevels[price] = new List<char>(); if (!profile.TpoLevels[price].Contains(tpoPeriod)) profile.TpoLevels[price].Add(tpoPeriod); if (!profile.VolumeLevels.ContainsKey(price)) profile.VolumeLevels[price] = 0; profile.VolumeLevels[price] += volumePerTick; } } }
         private (string, long, long) CalculateVolumeSignal(List<Candle> candles) { if (!candles.Any()) return ("N/A", 0, 0); long currentCandleVolume = candles.Last().Volume; if (candles.Count < 2) return ("Building History...", currentCandleVolume, 0); var historyCandles = candles.Take(candles.Count - 1).ToList(); if (historyCandles.Count > _settingsViewModel.VolumeHistoryLength) { historyCandles = historyCandles.Skip(historyCandles.Count - _settingsViewModel.VolumeHistoryLength).ToList(); } if (!historyCandles.Any()) return ("Building History...", currentCandleVolume, 0); double averageVolume = historyCandles.Average(c => (double)c.Volume); if (averageVolume > 0 && currentCandleVolume > (averageVolume * _settingsViewModel.VolumeBurstMultiplier)) { return ("Volume Burst", currentCandleVolume, (long)averageVolume); } return ("Neutral", currentCandleVolume, (long)averageVolume); }
         private (string priceVsVwap, string priceVsClose, string dayRange) CalculatePriceActionSignals(DashboardInstrument instrument, decimal vwap) { string priceVsVwap = (vwap > 0) ? (instrument.LTP > vwap ? "Above VWAP" : "Below VWAP") : "Neutral"; string priceVsClose = (instrument.Close > 0) ? (instrument.LTP > instrument.Close ? "Above Close" : "Below Close") : "Neutral"; string dayRange = "Mid-Range"; decimal range = instrument.High - instrument.Low; if (range > 0) { decimal position = (instrument.LTP - instrument.Low) / range; if (position > 0.8m) dayRange = "Near High"; else if (position < 0.2m) dayRange = "Near Low"; } return (priceVsVwap, priceVsClose, dayRange); }
         private string RecognizeCandlestickPattern(List<Candle> candles, AnalysisResult analysisResult) { if (candles.Count < 3) return "N/A"; string pattern = IdentifyCandlePattern(candles); if (pattern == "N/A") return "N/A"; string context = GetPatternContext(analysisResult); string volumeInfo = GetVolumeConfirmation(candles.Last(), candles[^2]); return $"{pattern}{context}{volumeInfo}"; }
